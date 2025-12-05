@@ -1,0 +1,266 @@
+---
+title: "پروژه کارشناسی"
+author: "نگار نصرتی"
+date: "2025-07-04"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r}
+
+# 📦 بارگذاری بسته‌ها
+library(tsDyn)
+library(tseries)
+library(stats)
+library(FinTS)
+library(forecast)
+library(rugarch)
+library(TSstudio)
+library(fGarch)
+library(fda)
+library(fda.usc) 
+
+# 📁 خواندن داده
+data <- read.csv("C:/Users/HP/Downloads/apple_returns.csv")
+returns <- na.omit(data$Return)
+returns = as.ts(coredata(returns))
+
+# ✂️ Train/Test 
+n <- length(returns)
+split_usage=ts_split(returns,20)
+train_data=split_usage$train
+test_data=split_usage$test
+# =============================================
+# 🏗️ ساخت مدل‌ها و ارزیابی
+# =============================================
+
+# -----------------------------
+# 🟡 1. مدل ARIMA (بهینه‌سازی خودکار)
+# -----------------------------
+cat("===== ARIMA Model =====\n")
+best_arima <- auto.arima(train_data, stepwise = FALSE, approximation = FALSE)
+summary(best_arima)
+# پیش‌بینی و ارزیابی
+arima_forecast <- forecast(best_arima, h = length(test_data))$mean
+arima_mse <- mean((test_data - arima_forecast)^2)
+cat("ARIMA MSE:", arima_mse, "\n")
+# نمودارهای تشخیصی ARIMA
+par(mfrow = c(2, 2))
+plot(forecast(best_arima, h = 12), main = "ARIMA Forecast")
+acf(residuals(best_arima), main = "ACF of ARIMA Residuals")
+pacf(residuals(best_arima), main = "PACF of ARIMA Residuals")
+qqnorm(residuals(best_arima), main = "QQ Plot of ARIMA Residuals")
+qqline(residuals(best_arima))
+
+# -----------------------------
+# 🔵 2. مدل ARCH (بهینه‌سازی خودکار)
+# -----------------------------
+cat("\n===== ARCH Model =====\n")
+# تابع برای یافتن بهترین مدل ARCH
+find_best_arch <- function(data, max.order = 3) {
+  best_aic <- Inf
+  best_model <- NULL
+  best_order <- 0
+  
+  for(q in 1:max.order) {
+    spec <- ugarchspec(
+      variance.model = list(model = "sGARCH", garchOrder = c(0, q)),
+      mean.model = list(armaOrder = c(0, 0), include.mean = TRUE),
+      distribution.model = "std"
+    )
+    
+    fit <- tryCatch(
+      ugarchfit(spec, data = data, solver = "hybrid"),
+      error = function(e) NULL
+    )
+    
+    if(!is.null(fit)) {
+      current_aic <- infocriteria(fit)[1]
+      if(current_aic < best_aic) {
+        best_aic <- current_aic
+        best_model <- fit
+        best_order <- q
+      }
+    }
+  }
+  return(list(model = best_model, order = best_order, aic = best_aic))
+}
+
+# یافتن و اجرای بهترین مدل ARCH
+arch_result <- find_best_arch(train_data)
+
+if(!is.null(arch_result$model)) {
+  arch_forecast <- ugarchforecast(arch_result$model, n.ahead = length(test_data))
+  arch_pred <- fitted(arch_forecast)
+  arch_mse <- mean((test_data - arch_pred)^2)
+  cat(paste0("ARCH(", arch_result$order, ") MSE:"), arch_mse, "\n")
+  
+  # نمودارهای تشخیصی ARCH
+  par(mfrow = c(2, 2))
+  plot(arch_result$model, which = 1) # Residuals
+  plot(arch_result$model, which = 2) # Conditional SD
+  plot(arch_result$model, which = 8) # ACF of Squared Residuals
+  plot(arch_result$model, which = 9) # QQ-Plot of Standardized Residuals
+} else {
+  arch_mse <- NA
+  cat("ARCH modeling failed.\n")
+}
+
+# -----------------------------
+# 🔴 3. مدل‌های GARCH (بهینه‌سازی خودکار)
+# -----------------------------
+cat("\n===== GARCH Models =====\n")
+# تابع برای یافتن بهترین مدل GARCH
+find_best_garch <- function(data) {
+  best_aic <- Inf
+  best_model <- NULL
+  best_order <- c(0, 0)
+  
+  for(p in 1:2) {
+    for(q in 1:2) {
+      spec <- ugarchspec(
+        variance.model = list(model = "sGARCH", garchOrder = c(p, q)),
+        mean.model = list(armaOrder = c(0, 0), include.mean = TRUE),
+        distribution.model = "std"
+      )
+      
+      fit <- tryCatch(
+        ugarchfit(spec, data = data, solver = "hybrid"),
+        error = function(e) NULL
+      )
+      
+      if(!is.null(fit)) {
+        current_aic <- infocriteria(fit)[1]
+        if(current_aic < best_aic) {
+          best_aic <- current_aic
+          best_model <- fit
+          best_order <- c(p, q)
+        }
+      }
+    }
+  }
+  return(list(model = best_model, order = best_order, aic = best_aic))
+}
+
+# یافتن و اجرای بهترین مدل GARCH
+garch_result <- find_best_garch(train_data)
+
+if(!is.null(garch_result$model)) {
+  garch_forecast <- ugarchforecast(garch_result$model, n.ahead = length(test_data))
+  garch_pred <- fitted(garch_forecast)
+  garch_mse <- mean((test_data - garch_pred)^2)
+  cat(paste0("GARCH(", garch_result$order[1], ",", garch_result$order[2], ") MSE:"), garch_mse, "\n")
+  
+  # نمودارهای تشخیصی GARCH
+  par(mfrow = c(2, 2))
+  plot(garch_result$model, which = 1) # Residuals
+  plot(garch_result$model, which = 2) # Conditional SD
+  plot(garch_result$model, which = 8) # ACF of Squared Residuals
+  plot(garch_result$model, which = 9) # QQ-Plot of Standardized Residuals
+} else {
+  garch_mse <- NA
+  cat("GARCH modeling failed.\n")
+}
+
+# -----------------------------
+# 🟢 4. مدل‌های آستانه‌ای (TAR/STAR)
+# -----------------------------
+cat("\n===== Threshold Models =====\n")
+# تابع برای انتخاب بهینه پارامتر m
+select_m <- function(data, model_type = "TAR", max.m = 5) {
+  best_aic <- Inf
+  best_m <- 1
+  
+  for(m in 1:max.m) {
+    if(model_type == "TAR") {
+      model <- tryCatch(setar(data, m = m, thDelay = 1), error = function(e) NULL)
+    } else {
+      model <- tryCatch(star(data, m = m, thDelay = 1), error = function(e) NULL)
+    }
+    
+    if(!is.null(model)) {
+      current_aic <- AIC(model)
+      if(current_aic < best_aic) {
+        best_aic <- current_aic
+        best_m <- m
+      }
+    }
+  }
+  return(best_m)
+}
+
+# مدل TAR
+best_m_tar <- select_m(train_data, "TAR")
+tar_model <- setar(train_data, m = best_m_tar, thDelay = 1)
+tar_forecast <- predict(tar_model, n.ahead = length(test_data))
+tar_mse <- mean((test_data - tar_forecast)^2)
+cat("TAR(m =", best_m_tar, ") MSE:", tar_mse, "\n")
+
+# نمودارهای تشخیصی TAR
+par(mfrow = c(2, 2))
+plot(tar_model)
+title("TAR Model Diagnostics", outer = TRUE, line = -1)
+
+# مدل STAR
+best_m_star <- select_m(train_data, "STAR")
+star_model <- star(train_data, m = best_m_star, thDelay = 1)
+star_forecast <- predict(star_model, n.ahead = length(test_data))
+star_mse <- mean((test_data - star_forecast)^2)
+cat("STAR(m =", best_m_star, ") MSE:", star_mse, "\n")
+# نمودارهای تشخیصی STAR
+par(mfrow = c(2, 2))
+plot(star_model)
+title("STAR Model Diagnostics", outer = TRUE, line = -1)
+
+# =============================================
+# 📊 مقایسه نهایی مدل‌ها
+# =============================================
+
+# ایجاد جدول نتایج
+results <- data.frame(
+  Model = c("ARIMA", 
+            paste0("ARCH(", ifelse(is.null(arch_result$model), 0, arch_result$order), ")"), 
+            paste0("GARCH(", garch_result$order[1], ",", garch_result$order[2], ")"), 
+            paste0("TAR(m =", best_m_tar, ")"), 
+            paste0("STAR(m =", best_m_star, ")")),
+  MSE = round(c(arima_mse, arch_mse, garch_mse, tar_mse, star_mse), 8),
+  MAE = round(c(mean(abs(test_data - arima_forecast)),
+              mean(abs(test_data - arch_pred)),
+              mean(abs(test_data - garch_pred)),
+              mean(abs(test_data - tar_forecast)),
+              mean(abs(test_data - star_forecast))), 6)
+)
+
+print(results)
+
+# 📈 رسم نمودار مقایسه MSE
+par(mfrow = c(1, 1))
+par(mar = c(5, 10, 4, 2)) # تنظیم حاشیه‌ها
+
+# مرتب‌سازی نتایج براساس MSE
+results_sorted <- results[order(results$MSE), ]
+
+# ایجاد barplot و ذخیره خروجی آن
+bp <- barplot(
+  height = rev(results_sorted$MSE),
+  names.arg = rev(results_sorted$Model),
+  horiz = TRUE,
+  las = 1,
+  col = rev(c("#E41A1C", "#377EB8", "#4DAF4A", "#984EA3", "#FF7F00")),
+  main = "Comparison of Model MSE Values",
+  xlab = "MSE",
+  xlim = c(0, max(results_sorted$MSE) * 1.1)
+)
+
+# افزودن مقادیر عددی
+text(
+  x = rev(results_sorted$MSE),
+  y = bp,
+  labels = rev(round(results_sorted$MSE, 8)),
+  pos = 4, 
+  cex = 0.8, 
+  col = "black"
+)
+
+```

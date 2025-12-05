@@ -1,0 +1,219 @@
+---
+title: '2'
+author: "نگار نصرتی"
+date: "2025-08-11"
+output: html_document
+---
+
+```{r}
+# 📦 بارگذاری بسته‌های مورد نیاز
+library(quantmod)
+library(tsDyn)
+library(tseries)
+library(forecast)
+library(rugarch)
+library(TSstudio)
+
+########## دریافت و آماده‌سازی داده‌های گاز طبیعی (NG=F) ##########
+
+# دریافت داده‌های تاریخی گاز طبیعی از یاهو فایننس
+getSymbols("NG=F", from="2015-01-01", to=Sys.Date(), src="yahoo")
+
+# محاسبه بازدهی لگاریتمی روزانه
+ng_returns <- dailyReturn(Ad(`NG=F`), type="log")
+ng_returns <- na.omit(ng_returns)
+ng_returns <- as.ts(coredata(ng_returns))
+
+# ✂️ تقسیم داده به train/test (80% train, 20% test)
+n <- length(ng_returns)
+split_usage=ts_split(ng_returns,30)
+train_data=split_usage$train
+test_data=split_usage$test
+
+# =============================================
+# 🏗️ ساخت مدل‌ها و ارزیابی
+# =============================================
+
+# -----------------------------
+# 🟡 1. مدل ARIMA (بهینه‌سازی خودکار)
+# -----------------------------
+cat("===== ARIMA Model =====\n")
+best_arima <- auto.arima(train_data, stepwise=FALSE, approximation=FALSE)
+summary(best_arima)
+
+# پیش‌بینی و ارزیابی
+arima_forecast <- forecast(best_arima, h=length(test_data))$mean
+arima_mse <- mean((test_data - arima_forecast)^2, na.rm=TRUE)
+cat("ARIMA MSE:", arima_mse, "\n")
+
+# نمودارهای تشخیصی ARIMA
+par(mfrow=c(2,2))
+plot(forecast(best_arima, h=12), main="Natural Gas ARIMA Forecast")
+acf(residuals(best_arima), main="ACF of Residuals")
+pacf(residuals(best_arima), main="PACF of Residuals")
+qqnorm(residuals(best_arima), main="QQ Plot"); qqline(residuals(best_arima))
+
+# -----------------------------
+# 🔵 2. مدل ARCH
+# -----------------------------
+cat("\n===== ARCH Model =====\n")
+arch_spec <- ugarchspec(
+  variance.model=list(model="sGARCH", garchOrder=c(0,1)),
+  mean.model=list(armaOrder=c(0,0)),
+  distribution.model="std"
+)
+
+arch_model <- tryCatch(
+  ugarchfit(arch_spec, data=train_data, solver="hybrid"),
+  error=function(e) NULL
+)
+
+if(!is.null(arch_model)) {
+  arch_forecast <- ugarchforecast(arch_model, n.ahead=length(test_data))
+  arch_pred <- as.numeric(fitted(arch_forecast))
+  
+  # تطابق طول داده‌ها
+  if(length(test_data) != length(arch_pred)) {
+    min_length <- min(length(test_data), length(arch_pred))
+    test_data <- test_data[1:min_length]
+    arch_pred <- arch_pred[1:min_length]
+  }
+  
+  arch_mse <- mean((test_data - arch_pred)^2, na.rm=TRUE)
+  cat("ARCH(1) MSE:", arch_mse, "\n")
+  
+  par(mfrow=c(2,2))
+  plot(arch_model, which=1)
+  plot(arch_model, which=2)
+  plot(arch_model, which=8)
+  plot(arch_model, which=9)
+} else {
+  arch_mse <- NA
+  cat("ARCH modeling failed.\n")
+}
+
+# -----------------------------
+# 🔴 3. مدل GARCH
+# -----------------------------
+cat("\n===== GARCH Model =====\n")
+garch_spec <- ugarchspec(
+  variance.model=list(model="sGARCH", garchOrder=c(1,1)),
+  mean.model=list(armaOrder=c(0,0)),
+  distribution.model="std"
+)
+
+garch_model <- tryCatch(
+  ugarchfit(garch_spec, data=train_data, solver="hybrid"),
+  error=function(e) NULL
+)
+
+if(!is.null(garch_model)) {
+  garch_forecast <- ugarchforecast(garch_model, n.ahead=length(test_data))
+  garch_pred <- as.numeric(fitted(garch_forecast))
+  
+  # تطابق طول داده‌ها
+  if(length(test_data) != length(garch_pred)) {
+    min_length <- min(length(test_data), length(garch_pred))
+    test_data <- test_data[1:min_length]
+    garch_pred <- garch_pred[1:min_length]
+  }
+  
+  garch_mse <- mean((test_data - garch_pred)^2, na.rm=TRUE)
+  cat("GARCH(1,1) MSE:", garch_mse, "\n")
+  
+  par(mfrow=c(2,2))
+  plot(garch_model, which=1)
+  plot(garch_model, which=2)
+  plot(garch_model, which=8)
+  plot(garch_model, which=9)
+} else {
+  garch_mse <- NA
+  cat("GARCH modeling failed.\n")
+}
+
+# -----------------------------
+# 🟢 4. مدل‌های آستانه‌ای (TAR/STAR)
+# -----------------------------
+cat("\n===== Threshold Models =====\n")
+
+safe_threshold <- function(data, model_type="TAR", m=2) {
+  tryCatch({
+    if(model_type == "TAR") {
+      setar(data, m=m, thDelay=1, trace=FALSE)
+    } else {
+      star(data, m=m, thDelay=1, trace=FALSE)
+    }
+  }, error=function(e) NULL)
+}
+
+# مدل TAR
+tar_model <- safe_threshold(train_data, "TAR", m=2)
+if(!is.null(tar_model)) {
+  tar_forecast <- predict(tar_model, n.ahead=length(test_data))
+  tar_mse <- mean((test_data - tar_forecast)^2, na.rm=TRUE)
+  cat("TAR(2) MSE:", tar_mse, "\n")
+} else {
+  tar_mse <- NA
+  cat("TAR modeling failed.\n")
+}
+
+# مدل STAR
+star_model <- safe_threshold(train_data, "STAR", m=2)
+if(!is.null(star_model)) {
+  star_forecast <- predict(star_model, n.ahead=length(test_data))
+  star_mse <- mean((test_data - star_forecast)^2, na.rm=TRUE)
+  cat("STAR(2) MSE:", star_mse, "\n")
+} else {
+  star_mse <- NA
+  cat("STAR modeling failed.\n")
+}
+
+# =============================================
+# 📊 مقایسه نهایی مدل‌ها
+# =============================================
+results <- data.frame(
+  Model = c("ARIMA", "ARCH(1)", "GARCH(1,1)", "TAR(2)", "STAR(2)"),
+  MSE = round(c(arima_mse, arch_mse, garch_mse, tar_mse, star_mse), 8),
+  MAE = round(c(mean(abs(test_data - arima_forecast), na.rm=TRUE),
+              ifelse(is.na(arch_mse), NA, mean(abs(test_data - arch_pred), na.rm=TRUE)),
+              ifelse(is.na(garch_mse), NA, mean(abs(test_data - garch_pred), na.rm=TRUE)),
+              mean(abs(test_data - tar_forecast), na.rm=TRUE),
+              mean(abs(test_data - star_forecast), na.rm=TRUE)), 6)
+)
+
+print(na.omit(results))
+
+# 📈 رسم نمودار مقایسه MSE
+par(mfrow=c(1,1))
+par(mar=c(5,8,4,2))
+
+model_colors <- c(
+  "ARIMA" = "#E41A1C",
+  "ARCH(1)" = "#377EB8",
+  "GARCH(1,1)" = "#4DAF4A", 
+  "TAR(2)" = "#984EA3",
+  "STAR(2)" = "#FF7F00"
+)
+
+results_clean <- na.omit(results)
+
+if(nrow(results_clean) > 0) {
+  bp <- barplot(height=results_clean$MSE,
+               names.arg=results_clean$Model,
+               col=model_colors[results_clean$Model],
+               horiz=TRUE,
+               las=1,
+               main="Natural Gas Model Comparison (MSE)",
+               xlab="MSE Value")
+  
+  text(x=results_clean$MSE, y=bp,
+      labels=round(results_clean$MSE,6), pos=4, cex=0.8)
+  
+  legend("bottomright", legend=names(model_colors),
+        fill=model_colors, title="Models", cex=0.8)
+} else {
+  plot.new()
+  text(0.5,0.5,"No successful models",cex=1.2)
+}
+
+```
